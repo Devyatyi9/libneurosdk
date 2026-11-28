@@ -85,6 +85,9 @@ extern "C" {
 /* Platform specific includes */
 #if defined(_TTHREAD_POSIX_)
   #include <pthread.h>
+  /* A C23 libc declares once_flag, call_once and ONCE_FLAG_INIT here, so it has
+     to be read before the macros below take those names. */
+  #include <stdlib.h>
 #elif defined(_TTHREAD_WIN32_)
   #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
@@ -457,6 +460,7 @@ int tss_set(tss_t key, void *val);
   } once_flag;
   #define ONCE_FLAG_INIT {0,}
 #else
+  #undef ONCE_FLAG_INIT
   #define once_flag pthread_once_t
   #define ONCE_FLAG_INIT PTHREAD_ONCE_INIT
 #endif
