@@ -658,7 +658,10 @@ static void ws_on_message(ws_t *ws,
 	}
 	neurosdk_message_t msg = {0};
 	LOG_DEBUG(ctx, "Received message: %.*s", (int)len, data);
-	ctx->conn_err = parse_s2c_json(ctx, &msg, data, len);
+	neurosdk_error_e parse_err = parse_s2c_json(ctx, &msg, data, len);
+	if (parse_err == NeuroSDK_UnknownCommand)
+		return;  // the spec says unrecognized commands are ignored
+	ctx->conn_err = parse_err;
 	if (!ctx->conn_err) {
 		if (ctx->message_queue_size == ctx->message_queue_cap) {
 			LOG_ERROR(ctx, "Message queue is full! (NeuroSDK_MessageQueueFull).");

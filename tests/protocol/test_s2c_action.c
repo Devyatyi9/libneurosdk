@@ -268,8 +268,7 @@ static void test_error_classification(void) {
 	    "\"jump\"}} trailing",
 	    NeuroSDK_InvalidJSON);
 	test_invalid_action("[]", NeuroSDK_InvalidMessage);
-	test_invalid_action("{\"command\":\"future/command\"}",
-	                    NeuroSDK_UnknownCommand);
+	test_invalid_action("{\"command\":\"future/command\"}", NeuroSDK_None);
 }
 
 static char *make_nested_action(size_t depth) {
