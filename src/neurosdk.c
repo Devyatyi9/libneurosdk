@@ -646,21 +646,22 @@ static void ws_on_message(ws_t *ws,
 	(void)ws;
 	context_t *ctx = (context_t *)userdata;
 
+	// The specification says unrecognized and malformed messages are silently
+	// ignored, so such a message is dropped without failing the connection.
 	if (binary) {
 		LOG_ERROR(ctx, "Received binary (non-plaintext) data from server!");
-		ctx->conn_err = NeuroSDK_ReceivedBinary;
 		return;
 	}
 	if (len > PROTOCOL_MESSAGE_MAX_SIZE) {
 		LOG_ERROR(ctx, "Received protocol JSON exceeds the message size limit.");
-		ctx->conn_err = NeuroSDK_InvalidJSON;
 		return;
 	}
 	neurosdk_message_t msg = {0};
 	LOG_DEBUG(ctx, "Received message: %.*s", (int)len, data);
 	neurosdk_error_e parse_err = parse_s2c_json(ctx, &msg, data, len);
-	if (parse_err == NeuroSDK_UnknownCommand)
-		return;  // the spec says unrecognized commands are ignored
+	if (parse_err == NeuroSDK_UnknownCommand ||
+	    parse_err == NeuroSDK_InvalidJSON || parse_err == NeuroSDK_InvalidMessage)
+		return;
 	ctx->conn_err = parse_err;
 	if (!ctx->conn_err) {
 		if (ctx->message_queue_size == ctx->message_queue_cap) {

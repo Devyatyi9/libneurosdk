@@ -179,22 +179,37 @@ static void test_reregister_all(void) {
 	CHECK(queue[0].kind == NeuroSDK_MessageKind_Unknown);
 }
 
-static void test_invalid_action(char const *json,
-                                neurosdk_error_e expected_error) {
+// The parser names what is wrong with a message; the receive callback then
+// drops it without queueing anything or failing the connection.
+static void test_ignored_message(char const *json,
+                                 size_t length,
+                                 neurosdk_error_e expected_error) {
 	neurosdk_message_t queue[1] = {0};
 	context_t context = make_context(queue, 1);
+	neurosdk_message_t parsed = {0};
 
-	receive(&context, json);
+	neurosdk_error_e const error =
+	    parse_s2c_json(&context, &parsed, json, length);
+	receive_n(&context, json, length);
 
-	if (context.conn_err != expected_error || context.message_queue_size != 0) {
-		fprintf(
-		    stderr,
-		    "Invalid action mismatch: expected error %d, got %d, queue %d: %s\n",
-		    expected_error, context.conn_err, context.message_queue_size, json);
+	if (error != expected_error || context.conn_err != NeuroSDK_None ||
+	    context.message_queue_size != 0) {
+		fprintf(stderr,
+		        "Ignored message mismatch: expected parse error %d, got %d, "
+		        "connection error %d, queue %d: %s\n",
+		        expected_error, error, context.conn_err, context.message_queue_size,
+		        json);
 		failures++;
 	}
+	if (error == NeuroSDK_None)
+		neurosdk_message_destroy(&parsed);
 	if (context.message_queue_size != 0)
 		neurosdk_message_destroy(&queue[0]);
+}
+
+static void test_invalid_action(char const *json,
+                                neurosdk_error_e expected_error) {
+	test_ignored_message(json, strlen(json), expected_error);
 }
 
 static void test_invalid_actions(void) {
@@ -268,7 +283,8 @@ static void test_error_classification(void) {
 	    "\"jump\"}} trailing",
 	    NeuroSDK_InvalidJSON);
 	test_invalid_action("[]", NeuroSDK_InvalidMessage);
-	test_invalid_action("{\"command\":\"future/command\"}", NeuroSDK_None);
+	test_invalid_action("{\"command\":\"future/command\"}",
+	                    NeuroSDK_UnknownCommand);
 }
 
 static char *make_nested_action(size_t depth) {
@@ -308,10 +324,7 @@ static void test_depth_limit(void) {
 	CHECK(json != NULL);
 	if (!json)
 		return;
-	context = make_context(queue, 1);
-	receive(&context, json);
-	CHECK(context.conn_err == NeuroSDK_InvalidJSON);
-	CHECK(context.message_queue_size == 0);
+	test_ignored_message(json, strlen(json), NeuroSDK_InvalidJSON);
 	free(json);
 }
 
@@ -354,13 +367,7 @@ static void test_invalid_reregister_all(void) {
 static void test_raw_nul(void) {
 	static char const json[] =
 	    "{\"command\":\"action\",\0\"data\":{\"id\":\"42\",\"name\":\"jump\"}}";
-	neurosdk_message_t queue[1] = {0};
-	context_t context = make_context(queue, 1);
-
-	receive_n(&context, json, sizeof(json) - 1);
-
-	CHECK(context.conn_err == NeuroSDK_InvalidJSON);
-	CHECK(context.message_queue_size == 0);
+	test_ignored_message(json, sizeof(json) - 1, NeuroSDK_InvalidJSON);
 }
 
 static void test_invalid_unicode(void) {
@@ -380,19 +387,14 @@ static void test_invalid_unicode(void) {
 	static char const malformed_utf8[] =
 	    "{\"command\":\"action\",\"data\":{\"id\":\"42\",\"name\":\""
 	    "\300\257\"}}";
-	neurosdk_message_t queue[1] = {0};
-	context_t context = make_context(queue, 1);
-	receive_n(&context, malformed_utf8, sizeof(malformed_utf8) - 1);
-	CHECK(context.conn_err == NeuroSDK_InvalidJSON);
-	CHECK(context.message_queue_size == 0);
+	test_ignored_message(malformed_utf8, sizeof(malformed_utf8) - 1,
+	                     NeuroSDK_InvalidJSON);
 
 	static char const raw_control[] =
 	    "{\"command\":\"action\",\"data\":{\"id\":\"42\",\"name\":\"bad"
 	    "\1value\"}}";
-	context = make_context(queue, 1);
-	receive_n(&context, raw_control, sizeof(raw_control) - 1);
-	CHECK(context.conn_err == NeuroSDK_InvalidJSON);
-	CHECK(context.message_queue_size == 0);
+	test_ignored_message(raw_control, sizeof(raw_control) - 1,
+	                     NeuroSDK_InvalidJSON);
 }
 
 static void check_parse_is_transactional(char const *json,
@@ -424,6 +426,21 @@ static void test_parse_is_transactional(void) {
 	    "{\"command\":\"action\",\"data\":{\"id\":\"allocated\",\"id\":\"again\","
 	    "\"name\":\"jump\"}}",
 	    NeuroSDK_InvalidMessage);
+}
+
+static void test_ignored_between_messages(void) {
+	static char const action[] =
+	    "{\"command\":\"action\",\"data\":{\"id\":\"42\",\"name\":\"jump\"}}";
+	neurosdk_message_t queue[1] = {0};
+	context_t context = make_context(queue, 1);
+
+	receive(&context, action);
+	receive(&context, "{");
+	ws_on_message(NULL, action, sizeof(action) - 1, 1, &context);
+
+	CHECK(context.conn_err == NeuroSDK_None);
+	CHECK(context.message_queue_size == 1);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
 }
 
 static void test_queue_full(void) {
@@ -481,7 +498,7 @@ static void test_message_size_limit(void) {
 
 	context = make_context(queue, 1);
 	receive_n(&context, json, (size_t)PROTOCOL_MESSAGE_MAX_SIZE + 1);
-	CHECK(context.conn_err == NeuroSDK_InvalidJSON);
+	CHECK(context.conn_err == NeuroSDK_None);
 	CHECK(context.message_queue_size == 0);
 	free(json);
 }
@@ -538,6 +555,7 @@ int main(void) {
 	test_raw_nul();
 	test_invalid_unicode();
 	test_parse_is_transactional();
+	test_ignored_between_messages();
 	test_queue_full();
 	test_allocation_failures();
 	test_message_size_limit();

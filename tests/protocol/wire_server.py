@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+import time
 
 sys.path.insert(0, str(__file__).rsplit("tests", 1)[0] + "tests/websocket/network/servers")
 from ws_frame import (  # type: ignore[import-not-found]  # noqa: E402
@@ -75,6 +76,16 @@ def run(port):
             }, separators=(",", ":"))))
             connection.sendall(build_text('{"command":"actions/reregister_all"}'))
             check_registration(receive_json(connection))
+
+            # Neither a command the client does not know nor a broken message
+            # may end the session: the action after them still has to arrive.
+            connection.sendall(build_text(
+                '{"command":"speech_finished","data":{"isFinal":true}}'
+            ))
+            connection.sendall(build_text('{"command":'))
+            # Sent apart from the action: a later message read in the same poll
+            # would hide an error the client had recorded for this one.
+            time.sleep(0.3)
 
             action_id = 'opaque-id-"-\\-fire'
             connection.sendall(build_text(json.dumps({
