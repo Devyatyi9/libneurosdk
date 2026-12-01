@@ -39,6 +39,35 @@ static neurosdk_error_e register_actions(neurosdk_context_t *context) {
 	return neurosdk_context_send(context, &message);
 }
 
+static neurosdk_error_e send_dialogue(neurosdk_context_t *context) {
+	neurosdk_message_t started = {
+	    .kind = NeuroSDK_MessageKind_SpeechStarted,
+	    .value.speech_started = {.id = "line-1",
+	                             .speaker = "Atri",
+	                             .text = "Hello.",
+	                             .expected_duration_ms = 1500,
+	                             .reply = NeuroSDK_SpeechReply_Never},
+	};
+	neurosdk_message_t ended = {
+	    .kind = NeuroSDK_MessageKind_SpeechEnded,
+	    .value.speech_ended = {.id = "line-1"},
+	};
+	static char *names[] = {"echo_text"};
+	neurosdk_message_t force = {
+	    .kind = NeuroSDK_MessageKind_ActionsForce,
+	    .value.actions_force = {.query = "Echo.",
+	                            .action_names = names,
+	                            .action_names_len = 1,
+	                            .silent = true},
+	};
+	neurosdk_error_e error = neurosdk_context_send(context, &started);
+	if (error == NeuroSDK_None)
+		error = neurosdk_context_send(context, &ended);
+	if (error == NeuroSDK_None)
+		error = neurosdk_context_send(context, &force);
+	return error;
+}
+
 int main(int argc, char **argv) {
 	if (argc != 2) {
 		fprintf(stderr, "usage: %s ws://host:port/path\n", argv[0]);
@@ -64,6 +93,7 @@ int main(int argc, char **argv) {
 
 	bool acknowledgement_seen = false;
 	bool action_seen = false;
+	bool speech_seen = false;
 	for (int attempt = 0; attempt < 500 && error == NeuroSDK_None && !action_seen;
 	     attempt++) {
 		neurosdk_message_t *messages = NULL;
@@ -83,6 +113,16 @@ int main(int argc, char **argv) {
 			} else if (messages[i].kind ==
 			           NeuroSDK_MessageKind_ActionsReregisterAll) {
 				error = register_actions(&context);
+			} else if (messages[i].kind == NeuroSDK_MessageKind_SpeechFinished) {
+				neurosdk_message_speech_finished_t *speech =
+				    &messages[i].value.speech_finished;
+				if (!speech->is_final || !speech->cancelled || !speech->reason ||
+				    strcmp(speech->reason, "interrupted") != 0) {
+					error = NeuroSDK_InvalidMessage;
+				} else {
+					speech_seen = true;
+					error = send_dialogue(&context);
+				}
 			} else if (messages[i].kind == NeuroSDK_MessageKind_Action) {
 				neurosdk_message_action_t *action = &messages[i].value.action;
 				if (strcmp(action->name, "echo_text") != 0 || !action->data ||
@@ -106,7 +146,8 @@ int main(int argc, char **argv) {
 			sleep_ms(10);
 	}
 
-	if (error == NeuroSDK_None && (!acknowledgement_seen || !action_seen))
+	if (error == NeuroSDK_None &&
+	    (!acknowledgement_seen || !speech_seen || !action_seen))
 		error = NeuroSDK_InvalidMessage;
 	for (int attempt = 0; attempt < 100 && error == NeuroSDK_None &&
 	                      neurosdk_context_connected(&context);

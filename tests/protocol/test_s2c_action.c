@@ -443,6 +443,100 @@ static void test_ignored_between_messages(void) {
 	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
 }
 
+static void test_speech_finished(void) {
+	neurosdk_message_t queue[1] = {0};
+	context_t context = make_context(queue, 1);
+
+	receive(&context,
+	        "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":false}}");
+	CHECK(context.message_queue_size == 1);
+	CHECK(queue[0].kind == NeuroSDK_MessageKind_SpeechFinished);
+	CHECK(!queue[0].value.speech_finished.is_final);
+	CHECK(!queue[0].value.speech_finished.cancelled);
+	CHECK(queue[0].value.speech_finished.reason == NULL);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
+
+	context = make_context(queue, 1);
+	receive(&context,
+	        "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	        "\"cancelled\":true,\"reason\":\"interrupted\",\"later\":1}}");
+	CHECK(context.message_queue_size == 1);
+	CHECK(queue[0].value.speech_finished.is_final);
+	CHECK(queue[0].value.speech_finished.cancelled);
+	CHECK(queue[0].value.speech_finished.reason &&
+	      strcmp(queue[0].value.speech_finished.reason, "interrupted") == 0);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
+
+	context = make_context(queue, 1);
+	receive(&context,
+	        "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	        "\"cancelled\":null,\"reason\":null}}");
+	CHECK(context.message_queue_size == 1);
+	CHECK(!queue[0].value.speech_finished.cancelled);
+	CHECK(queue[0].value.speech_finished.reason == NULL);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
+
+	static char const *const invalid[] = {
+	    "{\"command\":\"speech_finished\"}",
+	    "{\"command\":\"speech_finished\",\"data\":null}",
+	    "{\"command\":\"speech_finished\",\"data\":{}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":1}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	    "\"isFinal\":false}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	    "\"cancelled\":\"yes\"}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	    "\"reason\":2}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true,"
+	    "\"reason\":\"a\",\"reason\":\"b\"}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"reason\":\"a\\u0000\","
+	    "\"isFinal\":true}}",
+	    "{\"command\":\"speech_finished\",\"data\":{\"reason\":\"allocated\"}}",
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+		test_ignored_message(invalid[i], strlen(invalid[i]),
+		                     NeuroSDK_InvalidMessage);
+}
+
+static void test_speech_progress_is_merged(void) {
+	static char const progress[] =
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":false,"
+	    "\"reason\":\"allocated\"}}";
+	static char const final[] =
+	    "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true}}";
+	static char const action[] =
+	    "{\"command\":\"action\",\"data\":{\"id\":\"42\",\"name\":\"jump\"}}";
+	neurosdk_message_t queue[2] = {0};
+	context_t context = make_context(queue, 2);
+
+	for (int i = 0; i < 20; i++)
+		receive(&context, progress);
+	CHECK(context.conn_err == NeuroSDK_None);
+	CHECK(context.message_queue_size == 1);
+	receive(&context, final);
+	CHECK(context.message_queue_size == 1);
+	CHECK(queue[0].value.speech_finished.is_final);
+
+	// A finished utterance is never replaced by the next one.
+	receive(&context, progress);
+	CHECK(context.message_queue_size == 2);
+	CHECK(queue[0].value.speech_finished.is_final);
+	CHECK(!queue[1].value.speech_finished.is_final);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
+	CHECK(neurosdk_message_destroy(&queue[1]) == NeuroSDK_None);
+
+	// With no room left, progress is dropped without failing the connection.
+	context = make_context(queue, 1);
+	receive(&context, action);
+	receive(&context, progress);
+	CHECK(context.conn_err == NeuroSDK_None);
+	CHECK(context.message_queue_size == 1);
+	CHECK(queue[0].kind == NeuroSDK_MessageKind_Action);
+	receive(&context, final);
+	CHECK(context.conn_err == NeuroSDK_MessageQueueFull);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
+}
+
 static void test_queue_full(void) {
 	context_t context = make_context(NULL, 0);
 
@@ -556,6 +650,8 @@ int main(void) {
 	test_invalid_unicode();
 	test_parse_is_transactional();
 	test_ignored_between_messages();
+	test_speech_finished();
+	test_speech_progress_is_merged();
 	test_queue_full();
 	test_allocation_failures();
 	test_message_size_limit();

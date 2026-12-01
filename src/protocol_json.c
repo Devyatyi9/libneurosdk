@@ -1,7 +1,10 @@
 #include "protocol_json.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define SPEECH_DURATION_MAX_MS 600000
 
 #define JSON_MAX_RECURSION 64
 #include <json.h>
@@ -318,8 +321,59 @@ neurosdk_error_e protocol_json_build_c2s(char const *game_name,
 				goto failure;
 			APPEND_LITERAL(",\"priority\":");
 			APPEND_STRING(priority);
+			if (message->value.actions_force.silent)
+				APPEND_LITERAL(",\"silent\":true");
 			APPEND_LITERAL("}");
 		} break;
+		case NeuroSDK_MessageKind_SpeechStarted: {
+			neurosdk_message_speech_started_t const *line =
+			    &message->value.speech_started;
+			char const *reply = NULL;
+			if (line->reply == NeuroSDK_SpeechReply_Maybe)
+				reply = "maybe";
+			else if (line->reply == NeuroSDK_SpeechReply_Never)
+				reply = "never";
+			else if (line->reply == NeuroSDK_SpeechReply_Always)
+				reply = "always";
+			if (!line->id || !line->id[0] || !line->speaker || !reply ||
+			    line->expected_duration_ms < 0 ||
+			    line->expected_duration_ms > SPEECH_DURATION_MAX_MS)
+				goto invalid_message;
+			APPEND_LITERAL("\"speech/started\",\"game\":");
+			APPEND_STRING(game_name);
+			APPEND_LITERAL(",\"data\":{\"id\":");
+			APPEND_STRING(line->id);
+			APPEND_LITERAL(",\"speaker\":");
+			APPEND_STRING(line->speaker);
+			if (line->text) {
+				APPEND_LITERAL(",\"text\":");
+				APPEND_STRING(line->text);
+			}
+			if (line->expected_duration_ms > 0) {
+				char duration[16];
+				int const length = snprintf(duration, sizeof(duration), "%d",
+				                            line->expected_duration_ms);
+				APPEND_LITERAL(",\"expected_duration_ms\":");
+				if (!json_builder_append_n(&builder, duration, (size_t)length))
+					goto failure;
+			}
+			APPEND_LITERAL(",\"reply\":");
+			APPEND_STRING(reply);
+			if (line->responder) {
+				APPEND_LITERAL(",\"responder\":");
+				APPEND_STRING(line->responder);
+			}
+			APPEND_LITERAL("}");
+		} break;
+		case NeuroSDK_MessageKind_SpeechEnded:
+			if (!message->value.speech_ended.id || !message->value.speech_ended.id[0])
+				goto invalid_message;
+			APPEND_LITERAL("\"speech/ended\",\"game\":");
+			APPEND_STRING(game_name);
+			APPEND_LITERAL(",\"data\":{\"id\":");
+			APPEND_STRING(message->value.speech_ended.id);
+			APPEND_LITERAL("}");
+			break;
 		case NeuroSDK_MessageKind_ActionResult:
 			if (!message->value.action_result.id)
 				goto invalid_message;
@@ -342,6 +396,7 @@ neurosdk_error_e protocol_json_build_c2s(char const *game_name,
 		case NeuroSDK_MessageKind_Action:
 		case NeuroSDK_MessageKind_StartupAcknowledgement:
 		case NeuroSDK_MessageKind_ActionsReregisterAll:
+		case NeuroSDK_MessageKind_SpeechFinished:
 			free(builder.data);
 			return NeuroSDK_CommandNotAvailable;
 		default:

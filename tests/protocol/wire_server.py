@@ -79,13 +79,45 @@ def run(port):
 
             # Neither a command the client does not know nor a broken message
             # may end the session: the action after them still has to arrive.
-            connection.sendall(build_text(
-                '{"command":"speech_finished","data":{"isFinal":true}}'
-            ))
+            connection.sendall(build_text('{"command":"future/command"}'))
             connection.sendall(build_text('{"command":'))
             # Sent apart from the action: a later message read in the same poll
             # would hide an error the client had recorded for this one.
             time.sleep(0.3)
+
+            connection.sendall(build_text(
+                '{"command":"speech_finished","data":{"isFinal":true,'
+                '"cancelled":true,"reason":"interrupted"}}'
+            ))
+            game = 'Protocol Interop "UTF-8"'
+            assert receive_json(connection) == {
+                "command": "speech/started",
+                "game": game,
+                "data": {
+                    "id": "line-1",
+                    "speaker": "Atri",
+                    "text": "Hello.",
+                    "expected_duration_ms": 1500,
+                    "reply": "never",
+                },
+            }
+            assert receive_json(connection) == {
+                "command": "speech/ended",
+                "game": game,
+                "data": {"id": "line-1"},
+            }
+            assert receive_json(connection) == {
+                "command": "actions/force",
+                "game": game,
+                "data": {
+                    "state": None,
+                    "query": "Echo.",
+                    "ephemeral_context": False,
+                    "action_names": ["echo_text"],
+                    "priority": "low",
+                    "silent": True,
+                },
+            }
 
             action_id = 'opaque-id-"-\\-fire'
             connection.sendall(build_text(json.dumps({

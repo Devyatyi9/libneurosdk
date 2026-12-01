@@ -164,6 +164,92 @@ static void test_all_message_kinds(void) {
 	           "\"message\":\"done\\\\\\n\"}}");
 }
 
+static void test_speech_messages(void) {
+	char const *game_name = "game";
+
+	neurosdk_message_t message = {
+	    .kind = NeuroSDK_MessageKind_SpeechStarted,
+	    .value.speech_started = {.id = "line\"1", .speaker = "At\\ri"}};
+	check_json(game_name, &message,
+	           "{\"command\":\"speech/started\",\"game\":\"game\",\"data\":{"
+	           "\"id\":\"line\\\"1\",\"speaker\":\"At\\\\ri\","
+	           "\"reply\":\"maybe\"}}");
+
+	message.value.speech_started =
+	    (neurosdk_message_speech_started_t){.id = "2",
+	                                        .speaker = "",
+	                                        .text = "line\none",
+	                                        .expected_duration_ms = 600000,
+	                                        .reply = NeuroSDK_SpeechReply_Always,
+	                                        .responder = "evil"};
+	check_json(game_name, &message,
+	           "{\"command\":\"speech/started\",\"game\":\"game\",\"data\":{"
+	           "\"id\":\"2\",\"speaker\":\"\",\"text\":\"line\\none\","
+	           "\"expected_duration_ms\":600000,\"reply\":\"always\","
+	           "\"responder\":\"evil\"}}");
+
+	message.value.speech_started =
+	    (neurosdk_message_speech_started_t){.id = "3",
+	                                        .speaker = "s",
+	                                        .text = "",
+	                                        .expected_duration_ms = 1,
+	                                        .reply = NeuroSDK_SpeechReply_Never};
+	check_json(game_name, &message,
+	           "{\"command\":\"speech/started\",\"game\":\"game\",\"data\":{"
+	           "\"id\":\"3\",\"speaker\":\"s\",\"text\":\"\","
+	           "\"expected_duration_ms\":1,\"reply\":\"never\"}}");
+
+	neurosdk_message_speech_started_t const valid = {.id = "4", .speaker = "s"};
+	neurosdk_message_speech_started_t invalid[8];
+	for (int i = 0; i < 8; i++)
+		invalid[i] = valid;
+	invalid[0].id = NULL;
+	invalid[1].id = "";
+	invalid[2].speaker = NULL;
+	invalid[3].expected_duration_ms = -1;
+	invalid[4].expected_duration_ms = 600001;
+	invalid[5].reply = (neurosdk_speech_reply_e)3;
+	invalid[6].text = "\xFF";
+	invalid[7].responder = "\xFF";
+	for (int i = 0; i < 8; i++) {
+		message.value.speech_started = invalid[i];
+		char *json = NULL;
+		CHECK(protocol_json_build_c2s(game_name, &message, &json) ==
+		      NeuroSDK_InvalidMessage);
+		CHECK(json == NULL);
+	}
+
+	message = (neurosdk_message_t){.kind = NeuroSDK_MessageKind_SpeechEnded,
+	                               .value.speech_ended = {.id = "line\"1"}};
+	check_json(game_name, &message,
+	           "{\"command\":\"speech/ended\",\"game\":\"game\",\"data\":{"
+	           "\"id\":\"line\\\"1\"}}");
+	char *json = NULL;
+	message.value.speech_ended.id = "";
+	CHECK(protocol_json_build_c2s(game_name, &message, &json) ==
+	      NeuroSDK_InvalidMessage);
+	message.value.speech_ended.id = NULL;
+	CHECK(protocol_json_build_c2s(game_name, &message, &json) ==
+	      NeuroSDK_InvalidMessage);
+
+	char *names[] = {"jump"};
+	message = (neurosdk_message_t){.kind = NeuroSDK_MessageKind_ActionsForce,
+	                               .value.actions_force = {.query = "q",
+	                                                       .action_names = names,
+	                                                       .action_names_len = 1,
+	                                                       .silent = true}};
+	check_json(game_name, &message,
+	           "{\"command\":\"actions/force\",\"game\":\"game\",\"data\":{"
+	           "\"state\":null,\"query\":\"q\",\"ephemeral_context\":false,"
+	           "\"action_names\":[\"jump\"],\"priority\":\"low\","
+	           "\"silent\":true}}");
+
+	message = (neurosdk_message_t){.kind = NeuroSDK_MessageKind_SpeechFinished};
+	CHECK(protocol_json_build_c2s(game_name, &message, &json) ==
+	      NeuroSDK_CommandNotAvailable);
+	CHECK(json == NULL);
+}
+
 static void test_utf8_and_validation(void) {
 	static char const utf8[] = "\320\277\321\200\320\270\320\262\320\265\321\202";
 	char const *game_name = utf8;
@@ -394,6 +480,7 @@ static void test_allocation_failures(void) {
 
 int main(void) {
 	test_all_message_kinds();
+	test_speech_messages();
 	test_utf8_and_validation();
 	test_utf8_semantic_round_trip();
 	test_empty_strings();

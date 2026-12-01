@@ -280,8 +280,62 @@ static void message_cleanup(neurosdk_message_t *msg) {
 		free(msg->value.startup_acknowledgement.session_id);
 		free(msg->value.startup_acknowledgement.character_id);
 		free(msg->value.startup_acknowledgement.display_name);
+	} else if (msg->kind == NeuroSDK_MessageKind_SpeechFinished) {
+		free(msg->value.speech_finished.reason);
 	}
 	memset(msg, 0, sizeof(*msg));
+}
+
+// Reads the data object of a speech_finished message. cancelled and reason are
+// optional and may be null.
+static neurosdk_error_e parse_speech_finished(
+    context_t *ctx,
+    json_object_t const *data,
+    neurosdk_message_speech_finished_t *result) {
+	neurosdk_message_speech_finished_t parsed = {0};
+	bool is_final_found = false, cancelled_found = false, reason_found = false;
+
+	for (json_object_element_t const *element = data->start; element;
+	     element = element->next) {
+		json_value_t const *value = element->value;
+		bool const boolean =
+		    value->type == json_type_true || value->type == json_type_false;
+		if (JSON_STRING_EQUALS(element->name, "isFinal")) {
+			if (is_final_found || !boolean)
+				goto invalid;
+			is_final_found = true;
+			parsed.is_final = value->type == json_type_true;
+		} else if (JSON_STRING_EQUALS(element->name, "cancelled")) {
+			if (cancelled_found || (!boolean && value->type != json_type_null))
+				goto invalid;
+			cancelled_found = true;
+			parsed.cancelled = value->type == json_type_true;
+		} else if (JSON_STRING_EQUALS(element->name, "reason")) {
+			if (reason_found ||
+			    (value->type != json_type_string && value->type != json_type_null))
+				goto invalid;
+			reason_found = true;
+			if (value->type == json_type_null)
+				continue;
+			json_string_t const *text = (json_string_t const *)value->payload;
+			if (json_string_contains_nul(text))
+				goto invalid;
+			parsed.reason = duplicate_string_n(text->string, text->string_size);
+			if (!parsed.reason)
+				return NeuroSDK_OutOfMemory;
+		}
+	}
+	if (!is_final_found)
+		goto invalid;
+	*result = parsed;
+	return NeuroSDK_None;
+
+invalid:
+	LOG_ERROR(ctx,
+	          "[parse_s2c_json] 'speech_finished' needs a boolean 'isFinal' and "
+	          "unique, correctly typed fields.");
+	free(parsed.reason);
+	return NeuroSDK_InvalidMessage;
 }
 
 static neurosdk_error_e parse_s2c_json(context_t *ctx,
@@ -351,6 +405,8 @@ static neurosdk_error_e parse_s2c_json(context_t *ctx,
 				kind = NeuroSDK_MessageKind_StartupAcknowledgement;
 			} else if (JSON_STRING_EQUALS(value_str, "actions/reregister_all")) {
 				kind = NeuroSDK_MessageKind_ActionsReregisterAll;
+			} else if (JSON_STRING_EQUALS(value_str, "speech_finished")) {
+				kind = NeuroSDK_MessageKind_SpeechFinished;
 			} else {
 				LOG_ERROR(ctx, "[parse_s2c_json] Unknown command '%s'.",
 				          value_str->string);
@@ -379,6 +435,26 @@ static neurosdk_error_e parse_s2c_json(context_t *ctx,
 		}
 		parsed.kind = kind;
 		*msg = parsed;
+	} else if (kind == NeuroSDK_MessageKind_SpeechFinished) {
+		json_object_t const *data_obj = NULL;
+		for (root_elem = root_obj->start; root_elem; root_elem = root_elem->next) {
+			if (JSON_STRING_EQUALS(root_elem->name, "data") &&
+			    root_elem->value->type == json_type_object)
+				data_obj = (json_object_t const *)root_elem->value->payload;
+		}
+		if (root_data_count != 1 || !data_obj) {
+			LOG_ERROR(
+			    ctx,
+			    "[parse_s2c_json] 'speech_finished' requires exactly one object "
+			    "'data' field.");
+			res = NeuroSDK_InvalidMessage;
+			goto cleanup;
+		}
+		res = parse_speech_finished(ctx, data_obj, &parsed.value.speech_finished);
+		if (res == NeuroSDK_None) {
+			parsed.kind = kind;
+			*msg = parsed;
+		}
 	} else if (kind == NeuroSDK_MessageKind_StartupAcknowledgement) {
 		if (root_data_count != 1) {
 			LOG_ERROR(
@@ -638,6 +714,32 @@ static void ws_on_open(ws_t *ws, void *userdata) {
 	ctx->connected = true;
 }
 
+static bool is_speech_progress(neurosdk_message_t const *msg) {
+	return msg->kind == NeuroSDK_MessageKind_SpeechFinished &&
+	       !msg->value.speech_finished.is_final;
+}
+
+// "Still speaking" says nothing a newer speech message does not, and she may
+// send many: they must not fill the queue. Returns whether msg was consumed.
+static bool merge_speech_progress(context_t *ctx, neurosdk_message_t *msg) {
+	if (msg->kind != NeuroSDK_MessageKind_SpeechFinished)
+		return false;
+	if (ctx->message_queue_size > 0) {
+		neurosdk_message_t *last = &ctx->message_queue[ctx->message_queue_size - 1];
+		if (is_speech_progress(last)) {
+			message_cleanup(last);
+			*last = *msg;
+			return true;
+		}
+	}
+	if (ctx->message_queue_size == ctx->message_queue_cap &&
+	    is_speech_progress(msg)) {
+		message_cleanup(msg);
+		return true;
+	}
+	return false;
+}
+
 static void ws_on_message(ws_t *ws,
                           char const *data,
                           size_t len,
@@ -664,6 +766,8 @@ static void ws_on_message(ws_t *ws,
 		return;
 	ctx->conn_err = parse_err;
 	if (!ctx->conn_err) {
+		if (merge_speech_progress(ctx, &msg))
+			return;
 		if (ctx->message_queue_size == ctx->message_queue_cap) {
 			LOG_ERROR(ctx, "Message queue is full! (NeuroSDK_MessageQueueFull).");
 			ctx->conn_err = NeuroSDK_MessageQueueFull;
@@ -928,7 +1032,8 @@ neurosdk_message_destroy(neurosdk_message_t *msg) {
 	}
 	if (msg->kind == NeuroSDK_MessageKind_Action ||
 	    msg->kind == NeuroSDK_MessageKind_StartupAcknowledgement ||
-	    msg->kind == NeuroSDK_MessageKind_ActionsReregisterAll) {
+	    msg->kind == NeuroSDK_MessageKind_ActionsReregisterAll ||
+	    msg->kind == NeuroSDK_MessageKind_SpeechFinished) {
 		message_cleanup(msg);
 	} else {
 		return NeuroSDK_UnknownCommand;
