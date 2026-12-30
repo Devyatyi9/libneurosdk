@@ -33,6 +33,7 @@
 
 #define ENVIRONMENT_VARIABLE_NAME "NEURO_SDK_WS_URL"
 #define MESSAGE_QUEUE_SIZE 10
+#define MAX_PENDING_MESSAGES 256
 
 static char const *neurosdk_getenv(char const *name) {
 #ifdef _MSC_VER
@@ -426,12 +427,32 @@ static neurosdk_error_e parse_s2c_json(context_t *ctx,
 	}
 
 	if (kind == NeuroSDK_MessageKind_ActionsReregisterAll) {
-		if (root_data_count != 0) {
+		if (root_data_count > 1) {
 			LOG_ERROR(ctx,
 			          "[parse_s2c_json] 'actions/reregister_all' must not contain "
-			          "a root 'data' field.");
+			          "multiple 'data' fields.");
 			res = NeuroSDK_InvalidMessage;
 			goto cleanup;
+		}
+		if (root_data_count == 1) {
+			for (root_elem = root_obj->start; root_elem;
+			     root_elem = root_elem->next) {
+				if (!JSON_STRING_EQUALS(root_elem->name, "data"))
+					continue;
+				if (root_elem->value->type == json_type_null)
+					break;
+				if (root_elem->value->type == json_type_object) {
+					json_object_t const *data_obj =
+					    json_value_as_object(root_elem->value);
+					if (data_obj && data_obj->length == 0)
+						break;
+				}
+				LOG_ERROR(ctx,
+				          "[parse_s2c_json] 'actions/reregister_all' 'data' field "
+				          "must be empty or null.");
+				res = NeuroSDK_InvalidMessage;
+				goto cleanup;
+			}
 		}
 		parsed.kind = kind;
 		*msg = parsed;
@@ -955,11 +976,21 @@ neurosdk_context_poll(neurosdk_context_t *ctx,
 	ws_poll(context->ws, context->poll_ms);
 
 	/* Flush any queued outgoing messages */
+	bool send_failed = false;
 	mtx_lock(&context->out_mtx);
 	for (int i = 0; i < context->pending_messages_size; i++) {
 		char *msg = context->pending_messages[i];
-		LOG_DEBUG(context, "Sending message: %s", msg);
-		ws_send(context->ws, msg, strlen(msg));
+		if (!send_failed) {
+			LOG_DEBUG(context, "Sending message: %s", msg);
+			if (ws_send(context->ws, msg, strlen(msg)) != 0) {
+				LOG_ERROR(context, "WebSocket send failed.");
+				send_failed = true;
+				context->connected = false;
+				if (context->conn_err == NeuroSDK_None) {
+					context->conn_err = NeuroSDK_SendFailed;
+				}
+			}
+		}
 		free(msg);
 	}
 	context->pending_messages_size = 0;
@@ -1005,14 +1036,30 @@ neurosdk_context_send(neurosdk_context_t *ctx, neurosdk_message_t *msg) {
 	LOG_DEBUG(context, "Queueing message for send: %s (%zu bytes)", str, bytes);
 
 	mtx_lock(&context->out_mtx);
-	if (context->pending_messages_size < context->pending_messages_cap) {
-		context->pending_messages[context->pending_messages_size++] = str;
-	} else {
-		mtx_unlock(&context->out_mtx);
-		LOG_ERROR(context, "Out of memory: pending messages buffer is full.");
-		free(str);
-		return NeuroSDK_OutOfMemory;
+	if (context->pending_messages_size >= context->pending_messages_cap) {
+		int new_cap = context->pending_messages_cap * 2;
+		if (new_cap > MAX_PENDING_MESSAGES) {
+			new_cap = MAX_PENDING_MESSAGES;
+		}
+		if (new_cap <= context->pending_messages_cap) {
+			mtx_unlock(&context->out_mtx);
+			LOG_ERROR(context, "Out of memory: pending messages buffer is full.");
+			free(str);
+			return NeuroSDK_OutOfMemory;
+		}
+		char **grown =
+		    realloc(context->pending_messages, (size_t)new_cap * sizeof(char *));
+		if (!grown) {
+			mtx_unlock(&context->out_mtx);
+			LOG_ERROR(context,
+			          "Out of memory: failed to grow pending messages buffer.");
+			free(str);
+			return NeuroSDK_OutOfMemory;
+		}
+		context->pending_messages = grown;
+		context->pending_messages_cap = new_cap;
 	}
+	context->pending_messages[context->pending_messages_size++] = str;
 	mtx_unlock(&context->out_mtx);
 
 	return NeuroSDK_None;

@@ -2468,6 +2468,10 @@ void ws_destroy(ws_t *ws) {
 	if (!ws)
 		return;
 	ws_close(ws);
+	if (ws->fd != INVALID_SOCKET) {
+		sock_close(ws->fd);
+		ws->fd = INVALID_SOCKET;
+	}
 	free(ws->host);
 	free(ws->path);
 	free(ws->frag_buf);
