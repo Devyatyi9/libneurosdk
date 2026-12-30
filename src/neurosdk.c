@@ -783,18 +783,21 @@ static void ws_on_message(ws_t *ws,
 	if (parse_err == NeuroSDK_UnknownCommand ||
 	    parse_err == NeuroSDK_InvalidJSON || parse_err == NeuroSDK_InvalidMessage)
 		return;
-	ctx->conn_err = parse_err;
-	if (!ctx->conn_err) {
-		if (merge_speech_progress(ctx, &msg))
-			return;
-		if (ctx->message_queue_size == ctx->message_queue_cap) {
-			LOG_ERROR(ctx, "Message queue is full! (NeuroSDK_MessageQueueFull).");
-			ctx->conn_err = NeuroSDK_MessageQueueFull;
-			message_cleanup(&msg);
-			return;
-		}
-		ctx->message_queue[ctx->message_queue_size++] = msg;
+	if (parse_err != NeuroSDK_None) {
+		if (ctx->conn_err == NeuroSDK_None)
+			ctx->conn_err = parse_err;
+		return;
 	}
+	if (merge_speech_progress(ctx, &msg))
+		return;
+	if (ctx->message_queue_size == ctx->message_queue_cap) {
+		LOG_ERROR(ctx, "Message queue is full! (NeuroSDK_MessageQueueFull).");
+		if (ctx->conn_err == NeuroSDK_None)
+			ctx->conn_err = NeuroSDK_MessageQueueFull;
+		message_cleanup(&msg);
+		return;
+	}
+	ctx->message_queue[ctx->message_queue_size++] = msg;
 }
 
 static void ws_on_close(ws_t *ws,

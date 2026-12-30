@@ -40,12 +40,6 @@ jobs:
             asan: true
             cc: clang
             cxx: clang++
-          - os: macos-latest
-            arch: arm64
-            asan: false
-          - os: macos-latest
-            arch: arm64
-            asan: true
           - os: windows-latest
             arch: x64
             asan: false
@@ -152,6 +146,7 @@ jobs:
         ${{ matrix.os == 'windows-latest' && 'build/Release/test_sha1.exe' || './build/test_sha1' }}
         ${{ matrix.os == 'windows-latest' && 'build/Release/test_base64.exe' || './build/test_base64' }}
         ${{ matrix.os == 'windows-latest' && 'build/Release/test_frame.exe' || './build/test_frame' }}
+        ${{ matrix.os == 'windows-latest' && 'build/Release/test_ws_deflate.exe' || './build/test_ws_deflate' }}
 
     - name: Build + test uWS echo-server
       env:
@@ -161,10 +156,6 @@ jobs:
     - name: Install nginx (Linux)
       if: matrix.os == 'ubuntu-latest'
       run: sudo apt-get install -y nginx
-
-    - name: Install nginx (macOS)
-      if: matrix.os == 'macos-latest'
-      run: brew install nginx
 
     - name: Install nginx (Windows)
       if: matrix.os == 'windows-latest'

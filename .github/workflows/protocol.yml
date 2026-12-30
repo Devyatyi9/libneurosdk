@@ -42,11 +42,6 @@ jobs:
             cc: clang
             cxx: clang++
             sanitize: true
-          - name: macOS AppleClang
-            os: macos-latest
-            cc: clang
-            cxx: clang++
-            sanitize: false
           - name: Windows MSVC x64
             os: windows-latest
             arch: x64

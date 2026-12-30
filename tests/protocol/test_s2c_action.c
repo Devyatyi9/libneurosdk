@@ -177,6 +177,13 @@ static void test_reregister_all(void) {
 	CHECK(queue[0].kind == NeuroSDK_MessageKind_ActionsReregisterAll);
 	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
 	CHECK(queue[0].kind == NeuroSDK_MessageKind_Unknown);
+
+	context = make_context(queue, 1);
+	receive(&context, "{\"command\":\"actions/reregister_all\",\"data\":{}}");
+	CHECK(context.conn_err == NeuroSDK_None);
+	CHECK(context.message_queue_size == 1);
+	CHECK(queue[0].kind == NeuroSDK_MessageKind_ActionsReregisterAll);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
 }
 
 // The parser names what is wrong with a message; the receive callback then
@@ -538,14 +545,25 @@ static void test_speech_progress_is_merged(void) {
 }
 
 static void test_queue_full(void) {
-	context_t context = make_context(NULL, 0);
+	neurosdk_message_t queue[1] = {0};
+	context_t context = make_context(queue, 1);
+
+	receive(&context,
+	        "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":false}}");
+	CHECK(context.conn_err == NeuroSDK_None);
+	CHECK(context.message_queue_size == 1);
 
 	receive(&context,
 	        "{\"command\":\"action\",\"data\":{\"id\":\"42\",\"name\":"
 	        "\"jump\",\"data\":\"{}\"}}");
-
 	CHECK(context.conn_err == NeuroSDK_MessageQueueFull);
-	CHECK(context.message_queue_size == 0);
+	CHECK(context.message_queue_size == 1);
+
+	// A subsequent valid message that merges must not overwrite conn_err.
+	receive(&context,
+	        "{\"command\":\"speech_finished\",\"data\":{\"isFinal\":true}}");
+	CHECK(context.conn_err == NeuroSDK_MessageQueueFull);
+	CHECK(neurosdk_message_destroy(&queue[0]) == NeuroSDK_None);
 }
 
 static void test_allocation_failures(void) {

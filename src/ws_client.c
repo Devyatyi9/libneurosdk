@@ -46,6 +46,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/random.h>
@@ -74,6 +75,18 @@ typedef int SOCKET;
  * connection this is plenty; revisit if this ever talks to anything
  * that isn't on the same machine. */
 #define WS_SEND_TIMEOUT_MS 5000
+#define WS_CLOSE_TIMEOUT_MS 5000
+
+static uint64_t ws_monotonic_ms(void) {
+#if defined(WS_PLATFORM_WIN)
+	return (uint64_t)GetTickCount64();
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (uint64_t)ts.tv_sec * 1000U + (uint64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
 
 /* ================================================================== */
 /*  Internal structures                                               */
@@ -150,6 +163,7 @@ struct ws_t {
 
 	/* Close handshake state */
 	int closing_initiated; /* non-zero if WE initiated the close */
+	uint64_t closing_since_ms;
 	uint16_t peer_close_code;
 	char peer_close_reason[123];
 	size_t peer_close_reason_len;
@@ -2280,6 +2294,7 @@ ws_event_e ws_poll(ws_t *ws, int timeout_ms) {
 					ws_send_control(ws, 0x88, payload, (size_t)payload_len);
 					ws->state = WS_STATE_CLOSING;
 					ws->closing_initiated = 0;
+					ws->closing_since_ms = ws_monotonic_ms();
 					ws->peer_close_code = code;
 					ws->peer_close_reason_len = reason_len;
 					if (reason_len > 0)
@@ -2404,17 +2419,30 @@ ws_event_e ws_poll(ws_t *ws, int timeout_ms) {
 				return WS_EVENT_CLOSE;
 			}
 			if (!ws->closing_initiated) {
-				fd_set rfds;
-				FD_ZERO(&rfds);
-				FD_SET(ws->fd, &rfds);
-				struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-				int sel = select((int)(ws->fd + 1), &rfds, NULL, NULL,
-				                 timeout_ms < 0 ? NULL : &tv);
-				if (sel == 0)
-					return WS_EVENT_NONE;
-				int n = sock_recv(ws->fd, ws->recv_buf, WS_RECV_BUF_SIZE);
-				if (n > 0 || (n < 0 && sock_would_block()))
-					return WS_EVENT_NONE;
+				uint64_t elapsed = ws->closing_since_ms
+				                       ? (ws_monotonic_ms() - ws->closing_since_ms)
+				                       : 0;
+				if (elapsed < WS_CLOSE_TIMEOUT_MS) {
+					int remain_ms = (int)(WS_CLOSE_TIMEOUT_MS - elapsed);
+					int wait_ms = (timeout_ms < 0 || timeout_ms > remain_ms) ? remain_ms
+					                                                         : timeout_ms;
+					fd_set rfds;
+					FD_ZERO(&rfds);
+					FD_SET(ws->fd, &rfds);
+					struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
+					int sel = select((int)(ws->fd + 1), &rfds, NULL, NULL, &tv);
+					if (sel == 0) {
+						if (ws->closing_since_ms == 0 ||
+						    ws_monotonic_ms() - ws->closing_since_ms < WS_CLOSE_TIMEOUT_MS)
+							return WS_EVENT_NONE;
+					} else if (sel > 0) {
+						int n = sock_recv(ws->fd, ws->recv_buf, WS_RECV_BUF_SIZE);
+						if ((n > 0 || (n < 0 && sock_would_block())) &&
+						    (ws->closing_since_ms == 0 ||
+						     ws_monotonic_ms() - ws->closing_since_ms < WS_CLOSE_TIMEOUT_MS))
+							return WS_EVENT_NONE;
+					}
+				}
 			} else {
 				/* If we initiated the close, wait a bit for the server's Close frame */
 				int n = sock_recv(ws->fd, ws->recv_buf, WS_RECV_BUF_SIZE);
@@ -2456,6 +2484,7 @@ void ws_close(ws_t *ws) {
 		ws_send_control(ws, 0x88, close_payload, 2);
 		ws->state = WS_STATE_CLOSING;
 		ws->closing_initiated = 1;
+		ws->closing_since_ms = ws_monotonic_ms();
 	} else {
 		ws->state = WS_STATE_CLOSED;
 		if (ws->fd != INVALID_SOCKET)

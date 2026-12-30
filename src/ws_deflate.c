@@ -240,6 +240,8 @@ ws_deflate_status ws_deflate_decompress(ws_deflate_decompressor *context,
 	if (status != WS_DEFLATE_OK)
 		return status;
 
+	bool stream_ended = false;
+
 	for (;;) {
 		uint8_t const *source;
 		size_t source_left;
@@ -295,11 +297,16 @@ ws_deflate_status ws_deflate_decompress(ws_deflate_decompressor *context,
 			used += output_available - context->stream->avail_out;
 		}
 
+		if (result == MZ_STREAM_END) {
+			stream_ended = true;
+			break;
+		}
 		if (result != MZ_OK && result != MZ_BUF_ERROR) {
 			status = WS_DEFLATE_CODEC_ERROR;
 			goto fail;
 		}
-		if (consumed == input_size && tail_consumed == sizeof(tail))
+		if (consumed == input_size && tail_consumed == sizeof(tail) &&
+		    context->stream->avail_out > 0)
 			break;
 		if (result == MZ_BUF_ERROR && context->stream->avail_in != 0) {
 			status = WS_DEFLATE_CODEC_ERROR;
@@ -311,7 +318,7 @@ ws_deflate_status ws_deflate_decompress(ws_deflate_decompressor *context,
 		free(buffer);
 		buffer = NULL;
 	}
-	if (no_context_takeover &&
+	if ((no_context_takeover || stream_ended) &&
 	    ws_deflate_decompressor_reset(context) != WS_DEFLATE_OK) {
 		status = WS_DEFLATE_CODEC_ERROR;
 		goto fail;

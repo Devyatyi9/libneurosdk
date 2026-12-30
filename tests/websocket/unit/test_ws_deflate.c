@@ -158,6 +158,37 @@ int main(void) {
 	                             false, &output,
 	                             &output_size) == WS_DEFLATE_CODEC_ERROR);
 
+	/* Highly compressible payloads whose decompressed length crosses power-of-two
+	 * buffer capacities must drain completely without corrupting takeover state.
+	 */
+	assert(ws_deflate_compressor_reset(compressor) == WS_DEFLATE_OK);
+	assert(ws_deflate_decompressor_reset(decompressor) == WS_DEFLATE_OK);
+	{
+		static size_t const sizes[] = {256, 260, 512, 520, 1024, 1040};
+		uint8_t repeated[1040];
+		memset(repeated, 'A', sizeof(repeated));
+		for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+			assert_roundtrip(compressor, decompressor, repeated, sizes[i], false);
+		}
+		assert_roundtrip(compressor, decompressor, known, sizeof(known) - 1, false);
+	}
+
+	/* BFINAL=1 stored block ("test") is valid per RFC 7692 and resets inflate. */
+	{
+		static uint8_t const bfinal_block[] = {0x01, 0x04, 0x00, 0xfb, 0xff,
+		                                       't',  'e',  's',  't'};
+		assert(ws_deflate_decompressor_reset(decompressor) == WS_DEFLATE_OK);
+		assert(ws_deflate_decompress(decompressor, bfinal_block,
+		                             sizeof(bfinal_block), 64, false, &output,
+		                             &output_size) == WS_DEFLATE_OK);
+		assert(output_size == 4);
+		assert(memcmp(output, "test", 4) == 0);
+		ws_deflate_free(output);
+		output = NULL;
+		assert(ws_deflate_compressor_reset(compressor) == WS_DEFLATE_OK);
+		assert_roundtrip(compressor, decompressor, known, sizeof(known) - 1, false);
+	}
+
 	ws_deflate_compressor_destroy(compressor);
 	ws_deflate_compressor_destroy(small_window_compressor);
 	ws_deflate_decompressor_destroy(decompressor);
