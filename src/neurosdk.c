@@ -192,7 +192,7 @@ typedef struct context {
 } context_t;
 
 #if defined(_MSC_VER)
-static int vasprintf(char **strp, const char *fmt, va_list ap) {
+static int vasprintf(char **strp, char const *fmt, va_list ap) {
 	va_list ap_copy;
 	int formattedLength, actualLength;
 	size_t requiredSize;
@@ -220,7 +220,7 @@ static int vasprintf(char **strp, const char *fmt, va_list ap) {
 }
 #endif
 
-static int aprintf(char **strp, const char *fmt, ...) {
+static int aprintf(char **strp, char const *fmt, ...) {
 	va_list args;
 	va_start(args, fmt);
 	int bytes = vasprintf(strp, fmt, args);
@@ -439,8 +439,6 @@ static neurosdk_error_e parse_s2c_json(context_t *ctx,
 			     root_elem = root_elem->next) {
 				if (!JSON_STRING_EQUALS(root_elem->name, "data"))
 					continue;
-				if (root_elem->value->type == json_type_null)
-					break;
 				if (root_elem->value->type == json_type_object) {
 					json_object_t const *data_obj =
 					    json_value_as_object(root_elem->value);
@@ -449,7 +447,7 @@ static neurosdk_error_e parse_s2c_json(context_t *ctx,
 				}
 				LOG_ERROR(ctx,
 				          "[parse_s2c_json] 'actions/reregister_all' 'data' field "
-				          "must be empty or null.");
+				          "must be an empty object.");
 				res = NeuroSDK_InvalidMessage;
 				goto cleanup;
 			}
